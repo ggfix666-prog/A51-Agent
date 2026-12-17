@@ -20,7 +20,6 @@ import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.VibrationEffect
@@ -30,12 +29,16 @@ import android.provider.MediaStore
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedReader
+import java.io.File
 import java.io.InputStreamReader
 import java.net.HttpURLConnection
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.URL
 import java.net.URLDecoder
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
@@ -45,7 +48,6 @@ class BotService : Service() {
     private var isTorchOn = false
     private var serverSocket: ServerSocket? = null
 
-    // Плеер
     private var mediaPlayer: MediaPlayer? = null
     private val tracks = mutableListOf<TrackInfo>()
     private var currentIndex = -1
@@ -59,8 +61,23 @@ class BotService : Service() {
         val uri: Uri
     )
 
+    private fun log(msg: String) {
+        try {
+            val file = File(applicationContext.filesDir, "agent_log.txt")
+            val line = "${SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())} $msg\n"
+            file.appendText(line)
+        } catch (_: Exception) {}
+        android.util.Log.d("A51Agent", msg)
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        startForegroundService()
+        try {
+            startForegroundService()
+        } catch (e: Throwable) {
+            log("onStartCommand startForeground error: ${e.javaClass.simpleName}: ${e.message}")
+            stopSelf()
+            return START_NOT_STICKY
+        }
         if (!isRunning) {
             isRunning = true
             startHttpServer()
@@ -96,26 +113,52 @@ class BotService : Service() {
             .build()
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            var types = ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+            val candidates = mutableListOf<Int>()
+            var withLocation = ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
             if (hasLocationPermission()) {
-                types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
+                withLocation = withLocation or ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
             }
-            startForeground(1, notification, types)
+            candidates.add(withLocation)
+            candidates.add(ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+            candidates.add(0)
+
+            var started = false
+            for (type in candidates) {
+                try {
+                    if (type == 0) {
+                        startForeground(1, notification)
+                        log("startForeground 2-arg OK")
+                    } else {
+                        startForeground(1, notification, type)
+                        log("startForeground OK type=$type")
+                    }
+                    started = true
+                    break
+                } catch (e: Throwable) {
+                    log("startForeground FAILED type=$type: ${e.javaClass.simpleName}: ${e.message}")
+                }
+            }
+            if (!started) {
+                log("startForeground: все попытки провалились")
+                throw IllegalStateException("Не удалось запустить foreground service")
+            }
         } else {
             startForeground(1, notification)
         }
     }
 
-    // ================= HTTP SERVER =================
     private fun startHttpServer() {
         Thread {
             try {
                 serverSocket = ServerSocket(8080)
+                log("HTTP server started on 8080")
                 while (isRunning) {
                     val client = serverSocket?.accept() ?: continue
                     Thread { handleClient(client) }.start()
                 }
-            } catch (_: Exception) {}
+            } catch (e: Exception) {
+                log("HTTP server error: ${e.message}")
+            }
         }.start()
     }
 
@@ -145,7 +188,6 @@ class BotService : Service() {
             }
 
             val responseJson = route(path, query)
-
             val body = responseJson.toString().toByteArray(Charsets.UTF_8)
             val header = "HTTP/1.1 200 OK\r\n" +
                     "Content-Type: application/json; charset=utf-8\r\n" +
@@ -214,20 +256,21 @@ class BotService : Service() {
                     val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
                     val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
                     val cur = am.getStreamVolume(AudioManager.STREAM_MUSIC)
-                    val pct = if (max > 0) (cur * 100 / max) else 0
+                    val pct = if (max > 0) cur * 100 / max else 0
                     JSONObject().put("ok", true).put("volume", pct)
                 }
                 else -> JSONObject().put("ok", false).put("msg", "Неизвестная команда: $path")
             }
         } catch (e: Exception) {
+            log("route error $path: ${e.message}")
             JSONObject().put("ok", false).put("msg", "Ошибка: ${e.message}")
         }
     }
 
-    // ================= GPS =================
+    // ===== GPS =====
     private fun getLocationJson(): JSONObject {
         if (!hasLocationPermission()) {
-            return JSONObject().put("ok", false).put("msg", "Нет разрешения на геолокацию. Разреши в приложении Агент.")
+            return JSONObject().put("ok", false).put("msg", "Нет разрешения на геолокацию")
         }
 
         val lm = getSystemService(Context.LOCATION_SERVICE) as LocationManager
@@ -250,7 +293,7 @@ class BotService : Service() {
         }
 
         if (loc == null) {
-            return JSONObject().put("ok", false).put("msg", "Не удалось определить координаты. Включи GPS на телефоне.")
+            return JSONObject().put("ok", false).put("msg", "Не удалось определить координаты. Включи GPS.")
         }
 
         val lat = loc.latitude
@@ -331,7 +374,7 @@ class BotService : Service() {
         return result
     }
 
-    // ================= МУЗЫКА =================
+    // ===== МУЗЫКА =====
     private fun scanTracks() {
         tracks.clear()
         val projection = arrayOf(
@@ -365,7 +408,9 @@ class BotService : Service() {
                     tracks.add(TrackInfo(id, title, artist, duration, uri))
                 }
             }
-        } catch (_: Exception) {}
+        } catch (e: Exception) {
+            log("scanTracks error: ${e.message}")
+        }
     }
 
     private fun getTracksStateJson(): JSONObject {
@@ -423,13 +468,13 @@ class BotService : Service() {
                 setDataSource(applicationContext, track.uri)
                 prepare()
                 start()
-                setOnCompletionListener {
-                    playNext()
-                }
+                setOnCompletionListener { playNext() }
             }
             currentIndex = index
             isPaused = false
-        } catch (_: Exception) {}
+        } catch (e: Exception) {
+            log("playIndex error: ${e.message}")
+        }
     }
 
     private fun togglePlayPause() {
@@ -465,7 +510,7 @@ class BotService : Service() {
         am.setStreamVolume(AudioManager.STREAM_MUSIC, newVol, 0)
     }
 
-    // ================= СИСТЕМА =================
+    // ===== СИСТЕМА =====
     private fun vibrate() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             val vibManager = getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as VibratorManager
