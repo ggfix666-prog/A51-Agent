@@ -119,13 +119,18 @@ class BotService : Service() {
             getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
         }
 
-        val notification: Notification = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            Notification.Builder(this, channelId)
-        } else Notification.Builder(this)
-            .setContentTitle("Агент активен")
-            .setContentText("HTTP-сервер на порту 8080")
-            .setSmallIcon(android.R.drawable.stat_sys_download)
-            .build()
+       val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+    Notification.Builder(this, channelId)
+} else {
+    @Suppress("DEPRECATION")
+    Notification.Builder(this)
+}
+
+val notification: Notification = builder
+    .setContentTitle("Агент активен")
+    .setContentText("HTTP-сервер на порту 8080")
+    .setSmallIcon(android.R.drawable.stat_sys_download)
+    .build()
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             var type = ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
