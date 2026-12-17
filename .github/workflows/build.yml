@@ -13,6 +13,18 @@ jobs:
     - name: Checkout code
       uses: actions/checkout@v4
 
+    # 🔍 ДИАГНОСТИКА: показываем, какие файлы видит робот
+    - name: List files for debugging
+      run: |
+        echo "=== Текущая директория ==="
+        pwd
+        echo "=== Все файлы в репозитории ==="
+        find . -type f -not -path './.git/*' | sort
+        echo "=== Содержимое app/build.gradle.kts ==="
+        cat app/build.gradle.kts 2>/dev/null || echo "ФАЙЛ НЕ НАЙДЕН"
+        echo "=== Содержимое AndroidManifest.xml ==="
+        cat app/src/main/AndroidManifest.xml 2>/dev/null || echo "ФАЙЛ НЕ НАЙДЕН"
+
     - name: Set up JDK 17
       uses: actions/setup-java@v4
       with:
@@ -24,8 +36,9 @@ jobs:
       with:
         gradle-version: '8.2'
 
+    # 🔥 Собираем с подробными логами (--info), чтобы видеть каждый шаг Gradle
     - name: Build Debug APK
-      run: gradle assembleDebug --stacktrace
+      run: gradle assembleDebug --stacktrace --info
 
     - name: Upload APK
       uses: actions/upload-artifact@v4
