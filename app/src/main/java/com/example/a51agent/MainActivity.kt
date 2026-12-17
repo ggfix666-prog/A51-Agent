@@ -4,10 +4,12 @@ import android.Manifest
 import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -30,7 +32,7 @@ class MainActivity : Activity() {
 
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(50, 80, 50, 40)
+            setPadding(45, 70, 45, 40)
         }
 
         val title = TextView(this).apply {
@@ -50,6 +52,22 @@ class MainActivity : Activity() {
             setOnClickListener { requestAndStart() }
         }
 
+        val writeSettingsBtn = Button(this).apply {
+            text = "РАЗРЕШИТЬ ИЗМЕНЕНИЕ ЯРКОСТИ"
+            setOnClickListener {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    if (!Settings.System.canWrite(this@MainActivity)) {
+                        val intent = Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS).apply {
+                            data = Uri.parse("package:$packageName")
+                        }
+                        startActivity(intent)
+                    } else {
+                        Toast.makeText(this@MainActivity, "Уже разрешено", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+        }
+
         val checkBtn = Button(this).apply {
             text = "ПРОВЕРИТЬ СВЯЗЬ (ping 127.0.0.1:8080)"
             setOnClickListener { checkConnection() }
@@ -60,17 +78,14 @@ class MainActivity : Activity() {
             setOnClickListener { showLog() }
         }
 
-        statusView = TextView(this).apply {
-            textSize = 13f
-        }
+        statusView = TextView(this).apply { textSize = 13f }
 
-        val scroll = ScrollView(this).apply {
-            addView(statusView)
-        }
+        val scroll = ScrollView(this).apply { addView(statusView) }
 
         layout.addView(title)
         layout.addView(ipView)
         layout.addView(startBtn)
+        layout.addView(writeSettingsBtn)
         layout.addView(checkBtn)
         layout.addView(logBtn)
         layout.addView(scroll)
@@ -84,11 +99,19 @@ class MainActivity : Activity() {
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
         } else true
 
-        val locOk = checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
-                checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        val locOk = checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        val smsOk = checkSelfPermission(Manifest.permission.READ_SMS) == PackageManager.PERMISSION_GRANTED
+        val callsOk = checkSelfPermission(Manifest.permission.READ_CALL_LOG) == PackageManager.PERMISSION_GRANTED
+        val contactsOk = checkSelfPermission(Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED
+        val camOk = checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+        val micOk = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        val writeOk = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) Settings.System.canWrite(this) else true
 
-        return "Уведомления: ${if (notifOk) "✅ разрешены" else "❌ запрещены (в шторке не будет видно)"}\n" +
-                "Геолокация: ${if (locOk) "✅ разрешена" else "❌ запрещена"}\n\n" +
+        return "Уведомления: ${if (notifOk) "✅" else "❌"}\n" +
+                "Геолокация: ${if (locOk) "✅" else "❌"}\n" +
+                "SMS: ${if (smsOk) "✅" else "❌"}  Звонки: ${if (callsOk) "✅" else "❌"}  Контакты: ${if (contactsOk) "✅" else "❌"}\n" +
+                "Камера: ${if (camOk) "✅" else "❌"}  Микрофон: ${if (micOk) "✅" else "❌"}\n" +
+                "Яркость (WRITE_SETTINGS): ${if (writeOk) "✅" else "❌ (нажми кнопку выше)"}\n\n" +
                 "Нажми «РАЗРЕШИТЬ И ЗАПУСТИТЬ СЛУЖБУ», затем «ПРОВЕРИТЬ СВЯЗЬ»."
     }
 
@@ -96,21 +119,26 @@ class MainActivity : Activity() {
         val needed = mutableListOf<String>()
 
         if (Build.VERSION.SDK_INT >= 33) {
-            if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
                 needed.add(Manifest.permission.POST_NOTIFICATIONS)
-            }
-            if (checkSelfPermission(Manifest.permission.READ_MEDIA_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            if (checkSelfPermission(Manifest.permission.READ_MEDIA_AUDIO) != PackageManager.PERMISSION_GRANTED)
                 needed.add(Manifest.permission.READ_MEDIA_AUDIO)
-            }
         } else {
-            if (checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
+            if (checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED)
                 needed.add(Manifest.permission.READ_EXTERNAL_STORAGE)
-            }
         }
 
-        if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
-            needed.add(Manifest.permission.ACCESS_FINE_LOCATION)
-            needed.add(Manifest.permission.ACCESS_COARSE_LOCATION)
+        val normal = listOf(
+            Manifest.permission.ACCESS_FINE_LOCATION,
+            Manifest.permission.ACCESS_COARSE_LOCATION,
+            Manifest.permission.CAMERA,
+            Manifest.permission.RECORD_AUDIO,
+            Manifest.permission.READ_SMS,
+            Manifest.permission.READ_CALL_LOG,
+            Manifest.permission.READ_CONTACTS
+        )
+        for (p in normal) {
+            if (checkSelfPermission(p) != PackageManager.PERMISSION_GRANTED) needed.add(p)
         }
 
         if (needed.isNotEmpty()) {
@@ -141,7 +169,6 @@ class MainActivity : Activity() {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode == REQ_PERMS && pendingStart) {
             pendingStart = false
-            // Даём Activity время вернуться в foreground, иначе FGS может не стартовать
             Handler(Looper.getMainLooper()).postDelayed({ startAgent() }, 700)
         }
     }
@@ -149,32 +176,25 @@ class MainActivity : Activity() {
     private fun checkConnection() {
         statusView.text = buildStatusText() + "\n\n⏳ Проверяю 127.0.0.1:8080/ping..."
         Thread {
-            var resultText: String
-            try {
+            val resultText = try {
                 val url = URL("http://127.0.0.1:8080/ping")
                 val conn = url.openConnection() as HttpURLConnection
                 conn.connectTimeout = 4000
                 conn.readTimeout = 4000
                 val code = conn.responseCode
-                resultText = if (code == 200) {
-                    val text = conn.inputStream.bufferedReader().use { it.readText() }
-                    "✅ Сервер отвечает:\n$text"
-                } else {
-                    "❌ Ответ HTTP $code"
-                }
+                val text = if (code == 200) conn.inputStream.bufferedReader().use { it.readText() } else "HTTP $code"
                 conn.disconnect()
+                if (code == 200) "✅ Сервер отвечает:\n$text" else "❌ Ответ HTTP $code"
             } catch (e: Exception) {
-                resultText = "❌ Сервер не отвечает: ${e.message}\n(Служба не запущена или упала — смотри лог)"
+                "❌ Сервер не отвечает: ${e.message}\n(Служба не запущена или упала — смотри лог)"
             }
-            runOnUiThread {
-                statusView.text = buildStatusText() + "\n\n$resultText"
-            }
+            runOnUiThread { statusView.text = buildStatusText() + "\n\n$resultText" }
         }.start()
     }
 
     private fun showLog() {
         val file = File(filesDir, "agent_log.txt")
-        val text = if (file.exists()) file.readText().takeLast(4000) else "Лог пуст"
+        val text = if (file.exists()) file.readText().takeLast(5000) else "Лог пуст"
         statusView.text = "=== ЛОГ ===\n$text"
     }
 
@@ -206,9 +226,7 @@ class MainActivity : Activity() {
                 val addresses = ni.inetAddresses
                 while (addresses.hasMoreElements()) {
                     val addr = addresses.nextElement()
-                    if (addr is Inet4Address && !addr.isLoopbackAddress) {
-                        return addr.hostAddress ?: continue
-                    }
+                    if (addr is Inet4Address && !addr.isLoopbackAddress) return addr.hostAddress ?: continue
                 }
             }
         } catch (_: Exception) {}
