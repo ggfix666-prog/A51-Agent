@@ -2,139 +2,216 @@ package com.example.a51agent
 
 import android.Manifest
 import android.app.Activity
-import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.widget.Button
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import java.io.File
+import java.net.HttpURLConnection
 import java.net.Inet4Address
 import java.net.NetworkInterface
+import java.net.URL
 
 class MainActivity : Activity() {
 
     private val REQ_PERMS = 100
     private var pendingStart = false
+    private lateinit var statusView: TextView
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(50, 100, 50, 50)
+            setPadding(50, 80, 50, 40)
         }
 
         val title = TextView(this).apply {
             text = "A51 Агент (Сервер управления)"
-            textSize = 24f
+            textSize = 22f
         }
 
         val ipView = TextView(this).apply {
-            text = "\nIP для ввода в Пулыте:\n${getLocalIpAddress()}\n\n(Если установлен Tailscale, используй адрес 100.x.x.x из приложения Tailscale)\n"
-            textSize = 16f
+            text = "\nTailscale IP: ${getTailscaleIp() ?: "не найден"}\n" +
+                    "Локальный IP: ${getLocalIpAddress()}\n" +
+                    "Порт: 8080\n"
+            textSize = 14f
         }
 
         val startBtn = Button(this).apply {
             text = "РАЗРЕШИТЬ И ЗАПУСТИТЬ СЛУЖБУ"
-            textSize = 16f
-            setOnClickListener {
-                val needed = mutableListOf<String>()
-
-                if (Build.VERSION.SDK_INT >= 33) {
-                    if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-                        needed.add(Manifest.permission.POST_NOTIFICATIONS)
-                    }
-                    if (checkSelfPermission(Manifest.permission.READ_MEDIA_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-                        needed.add(Manifest.permission.READ_MEDIA_AUDIO)
-                    }
-                } else {
-                    if (checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
-                        needed.add(Manifest.permission.READ_EXTERNAL_STORAGE)
-                    }
-                }
-
-                if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
-                    needed.add(Manifest.permission.ACCESS_FINE_LOCATION)
-                    needed.add(Manifest.permission.ACCESS_COARSE_LOCATION)
-                }
-
-                if (needed.isNotEmpty()) {
-                    pendingStart = true
-                    requestPermissions(needed.toTypedArray(), REQ_PERMS)
-                } else {
-                    startAgent()
-                }
-            }
+            setOnClickListener { requestAndStart() }
         }
 
-        val statusView = TextView(this).apply {
-            text = "\nСтатус: Нажми кнопку выше, разреши все доступы.\n" +
-                    "В шторке появится уведомление «Агент активен» — значит, сервер работает на порту 8080.\n\n" +
-                    "Доступные команды по HTTP:\n" +
-                    "/ping, /battery, /vibrate, /torch, /gps,\n" +
-                    "/tracks, /play?id=..., /toggle, /next, /prev, /volume?level=50"
-            textSize = 14f
+        val checkBtn = Button(this).apply {
+            text = "ПРОВЕРИТЬ СВЯЗЬ (ping 127.0.0.1:8080)"
+            setOnClickListener { checkConnection() }
+        }
+
+        val logBtn = Button(this).apply {
+            text = "ПОКАЗАТЬ ЛОГ"
+            setOnClickListener { showLog() }
+        }
+
+        statusView = TextView(this).apply {
+            textSize = 13f
+        }
+
+        val scroll = ScrollView(this).apply {
+            addView(statusView)
         }
 
         layout.addView(title)
         layout.addView(ipView)
         layout.addView(startBtn)
-        layout.addView(statusView)
+        layout.addView(checkBtn)
+        layout.addView(logBtn)
+        layout.addView(scroll)
 
         setContentView(layout)
+        statusView.text = buildStatusText()
+    }
+
+    private fun buildStatusText(): String {
+        val notifOk = if (Build.VERSION.SDK_INT >= 33) {
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+        } else true
+
+        val locOk = checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
+                checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+
+        return "Уведомления: ${if (notifOk) "✅ разрешены" else "❌ запрещены (в шторке не будет видно)"}\n" +
+                "Геолокация: ${if (locOk) "✅ разрешена" else "❌ запрещена"}\n\n" +
+                "Нажми «РАЗРЕШИТЬ И ЗАПУСТИТЬ СЛУЖБУ», затем «ПРОВЕРИТЬ СВЯЗЬ»."
+    }
+
+    private fun requestAndStart() {
+        val needed = mutableListOf<String>()
+
+        if (Build.VERSION.SDK_INT >= 33) {
+            if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                needed.add(Manifest.permission.POST_NOTIFICATIONS)
+            }
+            if (checkSelfPermission(Manifest.permission.READ_MEDIA_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                needed.add(Manifest.permission.READ_MEDIA_AUDIO)
+            }
+        } else {
+            if (checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
+                needed.add(Manifest.permission.READ_EXTERNAL_STORAGE)
+            }
+        }
+
+        if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+            needed.add(Manifest.permission.ACCESS_FINE_LOCATION)
+            needed.add(Manifest.permission.ACCESS_COARSE_LOCATION)
+        }
+
+        if (needed.isNotEmpty()) {
+            pendingStart = true
+            requestPermissions(needed.toTypedArray(), REQ_PERMS)
+        } else {
+            startAgent()
+        }
     }
 
     private fun startAgent() {
-        val serviceIntent = Intent(this, BotService::class.java)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            startForegroundService(serviceIntent)
-        } else {
-            startService(serviceIntent)
+        try {
+            val serviceIntent = Intent(this, BotService::class.java)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                startForegroundService(serviceIntent)
+            } else {
+                startService(serviceIntent)
+            }
+            Toast.makeText(this, "Служба Агента запущена!", Toast.LENGTH_SHORT).show()
+            statusView.text = buildStatusText() + "\n\n✅ Команда запуска отправлена. Нажми «ПРОВЕРИТЬ СВЯЗЬ»."
+        } catch (e: Throwable) {
+            statusView.text = buildStatusText() + "\n\n❌ Ошибка запуска: ${e.javaClass.simpleName}: ${e.message}"
+            Toast.makeText(this, "Ошибка: ${e.message}", Toast.LENGTH_LONG).show()
         }
-        Toast.makeText(this, "Служба Агента запущена!", Toast.LENGTH_SHORT).show()
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode == REQ_PERMS && pendingStart) {
             pendingStart = false
-            startAgent()
+            // Даём Activity время вернуться в foreground, иначе FGS может не стартовать
+            Handler(Looper.getMainLooper()).postDelayed({ startAgent() }, 700)
         }
+    }
+
+    private fun checkConnection() {
+        statusView.text = buildStatusText() + "\n\n⏳ Проверяю 127.0.0.1:8080/ping..."
+        Thread {
+            var resultText: String
+            try {
+                val url = URL("http://127.0.0.1:8080/ping")
+                val conn = url.openConnection() as HttpURLConnection
+                conn.connectTimeout = 4000
+                conn.readTimeout = 4000
+                val code = conn.responseCode
+                resultText = if (code == 200) {
+                    val text = conn.inputStream.bufferedReader().use { it.readText() }
+                    "✅ Сервер отвечает:\n$text"
+                } else {
+                    "❌ Ответ HTTP $code"
+                }
+                conn.disconnect()
+            } catch (e: Exception) {
+                resultText = "❌ Сервер не отвечает: ${e.message}\n(Служба не запущена или упала — смотри лог)"
+            }
+            runOnUiThread {
+                statusView.text = buildStatusText() + "\n\n$resultText"
+            }
+        }.start()
+    }
+
+    private fun showLog() {
+        val file = File(filesDir, "agent_log.txt")
+        val text = if (file.exists()) file.readText().takeLast(4000) else "Лог пуст"
+        statusView.text = "=== ЛОГ ===\n$text"
+    }
+
+    private fun getTailscaleIp(): String? {
+        try {
+            val interfaces = NetworkInterface.getNetworkInterfaces()
+            while (interfaces.hasMoreElements()) {
+                val ni = interfaces.nextElement()
+                if (!ni.isUp || ni.isLoopback) continue
+                val addresses = ni.inetAddresses
+                while (addresses.hasMoreElements()) {
+                    val addr = addresses.nextElement()
+                    if (addr is Inet4Address && !addr.isLoopbackAddress) {
+                        val ip = addr.hostAddress ?: continue
+                        if (ip.startsWith("100.")) return ip
+                    }
+                }
+            }
+        } catch (_: Exception) {}
+        return null
     }
 
     private fun getLocalIpAddress(): String {
         try {
             val interfaces = NetworkInterface.getNetworkInterfaces()
             while (interfaces.hasMoreElements()) {
-                val networkInterface = interfaces.nextElement()
-                if (!networkInterface.isUp || networkInterface.isLoopback) continue
-                val addresses = networkInterface.inetAddresses
-                while (addresses.hasMoreElements()) {
-                    val addr = addresses.nextElement()
-                    if (addr is Inet4Address && !addr.isLoopbackAddress) {
-                        val ip = addr.hostAddress ?: continue
-                        if (ip.startsWith("100.")) return "$ip:8080 (Tailscale)"
-                    }
-                }
-            }
-            // fallback — любой локальный IPv4
-            val interfaces2 = NetworkInterface.getNetworkInterfaces()
-            while (interfaces2.hasMoreElements()) {
-                val ni = interfaces2.nextElement()
+                val ni = interfaces.nextElement()
                 if (!ni.isUp || ni.isLoopback) continue
                 val addresses = ni.inetAddresses
                 while (addresses.hasMoreElements()) {
                     val addr = addresses.nextElement()
                     if (addr is Inet4Address && !addr.isLoopbackAddress) {
-                        return "${addr.hostAddress}:8080"
+                        return addr.hostAddress ?: continue
                     }
                 }
             }
         } catch (_: Exception) {}
-        return "127.0.0.1:8080"
+        return "127.0.0.1"
     }
 }
